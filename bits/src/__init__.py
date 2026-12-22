@@ -1,11 +1,9 @@
 from . import *
-from .parsers import ephemeris, gnss_raw, nmea
-from .convert import space_conversion, time_conversion, other
-from . import const
+from .parse import ephemeris, raw, pvt
+from .convert import other, space, time
+from . import const, utils
 from . import corrections
-from . import naming
 from . import plotter
-from . import reference_frame_object
-from . import spp
+from . import single_point_positioning
 from . import sv_model
 from . import utils
