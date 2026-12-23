@@ -16,12 +16,14 @@ import hashlib
 import os
 import tempfile
 import zipfile
+import gzip
+import shutil
 from pathlib import Path
 import requests
 import warnings
 from typing import Callable, Literal
 
-from bits.src import parse
+from bits.src import parse, convert
 
 # Different possible naming that can be found elsewhere to refer to the GNSS constellations. Case is ignored.
 gnss_id_variants = {
@@ -295,6 +297,17 @@ def extract_zip(zip_path: Path, target_dir: Path):
         zf.extractall(target_dir)
 
 
+def extract_gz(gz_path: Path, destination: Path):
+    """
+    Decompresses a .gz file (a single file, unlike a ZIP archive).
+
+    :param gz_path: path to the local .gz file
+    :param destination: path of the decompressed file
+    """
+    with gzip.open(gz_path, "rb") as src, open(destination, "wb") as dst:
+        shutil.copyfileobj(src, dst)
+
+
 def download_and_extract(target_dir: Path, record_id: str = "22086421", force: bool = False):
     """
     Downloads the ZIP data archive from a Zenodo record and extracts it
@@ -391,7 +404,7 @@ def get_ephemeris(pd_gnss_raw: pd.DataFrame, pd_ephemeris: pd.DataFrame|None = N
     if pd_ephemeris is None:
         if ephem_filepath is None:
             ephem_filepath = ephemeris_from_internet(pd_gnss_raw["time"].iloc[0])
-        pd_ephemeris = parse.ephemeris.rinex(ephem_filepath)
+        pd_ephemeris = fast_parse(ephem_filepath, parse.ephemeris.rinex)
 
     # Check ephemeris dataframe
     if not ignore_warnings:
@@ -415,15 +428,53 @@ def get_ephemeris(pd_gnss_raw: pd.DataFrame, pd_ephemeris: pd.DataFrame|None = N
     return pd_ephemeris
 
 
-def ephemeris_from_internet(time: np.ndarray) -> str:
+def get_ephemeris_download_url(time: np.datetime64) -> tuple[str, str]:
     """
-    Loads ephemeris from https://cddis.nasa.gov/.
-    To be implemented.
-    :param time: ephemeris time required (UTC)
-    :return: filepath of the downloaded rinex ephemeris file
+    Builds URL to the DLR's repository Rinex-nav file.
+
+    :param time: Time of the ephemeris
+    :return: (download_url, filename)
     """
-    raise NotImplementedError("Getting navdata from the internet is not yet implemented. "
-                              "Please use a downloaded rinex nav file.")
+    # Files are split by GPS day, not by UTC day
+    gps_time = convert.time.utc_to_gps_time(time)
+
+    day = gps_time.astype("datetime64[D]")
+    year = gps_time.astype("datetime64[Y]")
+    doy = (day - year.astype("datetime64[D]")).astype(int) + 1
+
+    filename = f"BRDM00DLR_S_{year}{doy:03d}0000_01D_MN.rnx.gz"
+    return f"https://igs.bkg.bund.de/root_ftp/IGS/BRDC/{year}/{doy:03d}/{filename}", filename
+
+
+def ephemeris_from_internet(time: np.datetime64, target_dir: Path|str="data/ephemeris", force: bool = False) -> Path:
+    """
+    Downloads ephemeris from DLR's BKG repository.
+
+    :param time: Time of the ephemeris
+    :param target_dir: Download directory
+    :param force: Set to True to force download even if RINEX file already exists
+    :return: Path to the downloaded RINEX file
+    """
+    target_dir = Path(target_dir)
+
+    download_url, filename = get_ephemeris_download_url(time)
+    rinex_path = target_dir / filename.removesuffix(".gz")
+
+    if rinex_path.exists() and not force:
+        print(f"Ephemeris already present: {rinex_path}, skipping download.")
+        return rinex_path
+
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    # Decompress in a temporary directory too
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        gz_path = Path(tmp_dir) / filename
+        tmp_rinex_path = Path(tmp_dir) / rinex_path.name
+        download_file(download_url, gz_path)
+        extract_gz(gz_path, tmp_rinex_path)
+        shutil.move(tmp_rinex_path, rinex_path)
+
+    return rinex_path
 
 
 def get_data_from_ephemeris(pd_raw: pd.DataFrame, pd_ephemeris: pd.DataFrame, cols: list[str]) -> pd.DataFrame:
